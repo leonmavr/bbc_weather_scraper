@@ -5,7 +5,6 @@ from closest_city import find_closest_city
 
 from bs4 import BeautifulSoup
 import wcwidth
-from pynput import keyboard
 
 from collections import namedtuple
 import sys
@@ -16,9 +15,6 @@ import os
 from datetime import datetime, timedelta
 import requests
 from typing import List
-import threading
-import time
-import sys
 import tempfile
 
 # select which weather card is highlighted
@@ -63,7 +59,7 @@ def id2city(city_id: str) -> str:
     return 'N/A'
     
 
-def print_weather_cards(weather_data, card_width=30, cards_per_row=4):
+def format_weather_cards(weather_data, card_width=30, cards_per_row=4):
     """
     Print weather data as cards with box-drawing characters.
     ChatGPT wrote some of this function so fingers crossed everything works!
@@ -114,27 +110,19 @@ def print_weather_cards(weather_data, card_width=30, cards_per_row=4):
             )
         return card
 
-    if not print_hourly:
-        os.system("cls" if os.name == "nt" else "clear")  # Clear screen
     rows = []
     for i in range(0, len(weather_data), cards_per_row):
         row = weather_data[i:i + cards_per_row]
         rows.append(row)
 
-    # print heading
-    if not print_hourly:
-        print(f" {city_name}")
-        print(f"└{'─' * (len(city_name))}┘")
-    # print weather cards
+    lines = [f" {city_name}", f"└{'─' * len(city_name)}┘"]
     for irow, row in enumerate(rows):
         card_lines = [create_card(weather, irow*cards_per_row + icol).splitlines() for icol ,weather in enumerate(row)]
         for line_idx in range(len(card_lines[0])):
-            if not print_hourly:
-                print(" ".join(card[line_idx] for card in card_lines))
-        if not print_hourly:
-            print()  # spacing between rows
-    if not print_hourly:
-        print(format_keys())
+            lines.append(" ".join(card[line_idx] for card in card_lines))
+        lines.append("")
+    lines.append(format_keys())
+    return "\n".join(lines)
 
 def format_keys():
     top_left = "┌"
@@ -259,30 +247,56 @@ def get_city_id(city_name, file_path='city_ids.dat') -> int:
     raise KeyError(f"ERROR: No such city '{city_name}' in file {file_path}.\n"
         "Please look up the city name on bbc.com/weather and update your .dat file.")
 
-def on_press(key):
+def read_key():
+    if os.name == 'nt':
+        import msvcrt
+        return msvcrt.getwch().lower()
+
+    import termios
+    import tty
+
+    fd = sys.stdin.fileno()
+    previous_settings = termios.tcgetattr(fd)
+    try:
+        tty.setcbreak(fd)
+        return sys.stdin.read(1).lower()
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, previous_settings)
+
+
+def handle_key(key):
     global icard
     global print_hourly
     global running
-    try:
-        if key.char == 'a':  # previous day 
-            icard = (icard - 1) % 13
-        elif key.char == 'd':  # next day 
-            icard = (icard + 1) % 13
-        elif key.char == 's':
-            # TODO: cards per row instead of 4
-            icard = (icard + 4) % 13 # next week
-        elif key.char == 'w':
-            # TODO: cards per row instead of 4
-            icard = (icard - 4) % 13 # previous week
-        elif key.char == 'f' or key.char == 'x':
-            print_hourly = not print_hourly
-            if print_hourly:
-                os.system("cls" if os.name == "nt" else "clear")
-                print(fmt_day_hourly(city_id, days_from_now=icard))
-        elif key.char == 'q':
-            running = False
-    except AttributeError:
-        pass
+    if key == 'a':  # previous day
+        icard = (icard - 1) % 13
+    elif key == 'd':  # next day
+        icard = (icard + 1) % 13
+    elif key == 's':
+        # TODO: cards per row instead of 4
+        icard = (icard + 4) % 13 # next week
+    elif key == 'w':
+        # TODO: cards per row instead of 4
+        icard = (icard - 4) % 13 # previous week
+    elif key == 'f' or key == 'x':
+        print_hourly = not print_hourly
+    elif key == 'q':
+        running = False
+    else:
+        return False
+    return True
+
+
+def render_weather(data, clear_screen=False):
+    if print_hourly:
+        selected_date = (datetime.now() + timedelta(days=icard)).strftime("%d/%m/%Y")
+        date_heading = f" {selected_date}\n└{'─' * len(selected_date)}┘"
+        content = f"{date_heading}\n{fmt_day_hourly(city_id, days_from_now=icard)}"
+    else:
+        content = format_weather_cards(data)
+    cursor = "\x1b[2J\x1b[H" if clear_screen else "\x1b[H"
+    sys.stdout.write(f"{cursor}{content}\x1b[J")
+    sys.stdout.flush()
 
 if __name__ == '__main__':
     if len(sys.argv) == 1:
@@ -295,13 +309,12 @@ if __name__ == '__main__':
         if sys.argv[1] == '-h' or sys.argv[1] == '--help':
             raise ValueError("Usage: python <this_script.py> <your_city_name>")
         city_name = "".join(sys.argv[1:])
-    listener = keyboard.Listener(on_press=on_press)
-    listener_thread = threading.Thread(target=listener.start, daemon=True)
-    listener_thread.start()
-
     city_id = get_city_id(city_name)
     city_name = id2city(city_id)
     data = scrape(f"https://www.bbc.com/weather/{city_id}")
+    render_weather(data, clear_screen=True)
     while running:
-        print_weather_cards(data)
-        time.sleep(0.2)
+        key = read_key()
+        previous_view = print_hourly
+        if handle_key(key) and running:
+            render_weather(data, clear_screen=(previous_view != print_hourly))
